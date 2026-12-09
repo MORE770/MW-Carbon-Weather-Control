@@ -23,8 +23,8 @@ The corresponding `bin` folder will contain the compiled `.asi` and its `.ini` c
 
 Weather parameter references:
 
-- [NFSMW Extra Options](https://github.com/ExOptsTeam/NFSMWExOpts) — rain.
-- [NFSC Extra Options](https://github.com/ExOptsTeam/NFSCExOpts) — rain and fog.
+- [NFSMW Extra Options by Extra Options Team](https://github.com/ExOptsTeam/NFSMWExOpts) — rain.
+- [NFSC Extra Options by Extra Options Team](https://github.com/ExOptsTeam/NFSCExOpts) — rain and fog.
 
 ---
 
@@ -49,5 +49,5 @@ Weather parameter references:
 
 Сведения о погодных параметрах:
 
-- [NFSMW Extra Options](https://github.com/ExOptsTeam/NFSMWExOpts) — дождь.
-- [NFSC Extra Options](https://github.com/ExOptsTeam/NFSCExOpts) — дождь и туман.
+- [NFSMW Extra Options by Extra Options Team](https://github.com/ExOptsTeam/NFSMWExOpts) — дождь.
+- [NFSC Extra Options by Extra Options Team](https://github.com/ExOptsTeam/NFSCExOpts) — дождь и туман.
