@@ -21,7 +21,10 @@ The corresponding `bin` folder will contain the compiled `.asi` and its `.ini` c
 
 ### Credits
 
-Carbon weather parameter references: [NFSC Extra Options](https://github.com/ExOptsTeam/NFSCExOpts).
+Weather parameter references:
+
+- [NFSMW Extra Options](https://github.com/ExOptsTeam/NFSMWExOpts) — rain.
+- [NFSC Extra Options](https://github.com/ExOptsTeam/NFSCExOpts) — rain and fog.
 
 ---
 
@@ -44,4 +47,7 @@ Carbon weather parameter references: [NFSC Extra Options](https://github.com/ExO
 
 ### Благодарности
 
-Сведения о погодных параметрах Carbon: [NFSC Extra Options](https://github.com/ExOptsTeam/NFSCExOpts).
+Сведения о погодных параметрах:
+
+- [NFSMW Extra Options](https://github.com/ExOptsTeam/NFSMWExOpts) — дождь.
+- [NFSC Extra Options](https://github.com/ExOptsTeam/NFSCExOpts) — дождь и туман.
