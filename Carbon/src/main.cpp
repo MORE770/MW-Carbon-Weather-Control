@@ -178,8 +178,8 @@ static void paint(HDC dc,int height){
  for(int i=0;i<rows();i++){int y=rowY(i);const auto labels=tab==0?(lang?rainEn:rainRu):(lang?fogEn:fogRu);txt(dc,12,y+2,labels[i]);int l=205,r=pw-130;rect(dc,l,y+10,r,y+16,RGB(65,76,90));int mark=l+(val(i)-vmin(i))*(r-l)/std::max(1,vmax(i)-vmin(i));rect(dc,l,y+10,mark,y+16,RGB(48,151,188));rect(dc,mark-4,y+5,mark+4,y+std::min(21,rowH()),RGB(202,231,244));button(dc,pw-120,y,pw-88,y+rowH(),L"-");button(dc,pw-84,y,pw-44,y+rowH(),L"",editing==i);button(dc,pw-40,y,pw-8,y+rowH(),L"+");if(editing==i){if(digits)swprintf_s(buf,L"%d_",number);else wcscpy_s(buf,L"_");}else swprintf_s(buf,L"%d",val(i));RECT rc={pw-84,y,pw-44,y+rowH()};SetTextColor(dc,RGB(255,255,255));DrawTextW(dc,buf,-1,&rc,DT_CENTER|DT_VCENTER|DT_SINGLELINE);}
  wchar_t combination[HK_TEXT_CAP]={};
  for(int i=0;weather_hotkey.text[i];++i)combination[i]=(wchar_t)(unsigned char)weather_hotkey.text[i];
- swprintf_s(buf,lang?L"%ls — close":L"%ls — закрыть",combination);txt(dc,12,ph-38,buf,RGB(161,176,192));
- if(s.mode==2){swprintf_s(buf,lang?L"Next phase: %d:%02d":L"До смены фазы: %d:%02d",(int)cycle.remaining/60,(int)cycle.remaining%60);txt(dc,12,ph-20,buf,RGB(161,176,192));}txt(dc,pw-19,ph-21,L"◢");
+ swprintf_s(buf,lang?L"%ls — close":L"%ls — закрыть",combination);txt(dc,12,ph-21,buf,RGB(161,176,192));
+ txt(dc,pw-19,ph-21,L"◢");
 }
 struct V{float x,y,z,rhw,u,v;};
 static void draw(IDirect3DDevice9* d,const D3DVIEWPORT9& vp){
