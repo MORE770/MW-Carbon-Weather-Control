@@ -57,7 +57,7 @@ static int hk_parse(const char *value,WeatherHotkey *out) {
     hk_append(h.text,keyname);*out=h;return 1;
 }
 static void hk_load_value(const char *value,WeatherHotkey *out) {
-    if(!hk_parse(value,out)) (void)hk_parse("Ctrl + Shift + F2",out);
+    if(!hk_parse(value,out)) (void)hk_parse("Ctrl + F2",out);
 }
 /* Read the small [Hotkey] section from ANSI/UTF-8 (including BOM) or
    UTF-16 LE/BE files. Only ASCII keys and values are meaningful here. */
@@ -110,9 +110,9 @@ static int hk_parse_ini(const unsigned char *bytes,unsigned size,WeatherHotkey *
     return 0;
 }
 
-/* Only the configured modifiers may be held. Keep latch across focus changes. */
+/* Required modifiers must be held; extra modifiers do not block the shortcut. */
 static int hk_edge(const WeatherHotkey *h,int primary_down,int mods,int focus,int *previous) {
-    int chord=primary_down&&mods==h->modifiers;
+    int chord=primary_down&&(mods&h->modifiers)==h->modifiers;
     int hit=chord&&!*previous&&focus;
     *previous=chord;return hit;
 }

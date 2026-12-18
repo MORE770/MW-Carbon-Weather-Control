@@ -13,6 +13,7 @@ typedef void *HWND;
 typedef unsigned long DWORD;
 typedef int BOOL;
 extern HINSTANCE STDCALL GetModuleHandleA(const char *);
+extern HINSTANCE STDCALL LoadLibraryA(const char *);
 extern BOOL STDCALL GetModuleHandleExA(DWORD, const char *, HINSTANCE *);
 extern BOOL STDCALL DisableThreadLibraryCalls(HINSTANCE);
 extern BOOL STDCALL VirtualProtect(void *, unsigned long, DWORD, DWORD *);
@@ -23,8 +24,6 @@ extern BOOL STDCALL CloseHandle(HANDLE);
 extern BOOL STDCALL FlushInstructionCache(HANDLE, const void *, unsigned long);
 extern short STDCALL GetAsyncKeyState(int);
 extern void * STDCALL GetProcAddress(HINSTANCE, const char *);
-extern HWND STDCALL CreateWindowExA(DWORD,const char *,const char *,DWORD,int,int,int,int,HWND,void *,HINSTANCE,void *);
-extern BOOL STDCALL DestroyWindow(HWND);
 extern BOOL STDCALL GetCursorPos(void *);
 extern BOOL STDCALL ScreenToClient(HWND,void *);
 extern int STDCALL ShowCursor(BOOL);
@@ -74,7 +73,6 @@ typedef char Win32Required[sizeof(void *)==4 && sizeof(float)==4 && sizeof(RainU
 
 enum {
     GAME_BASE=0x00400000,
-    GAME_IMAGE_SIZE=0x00678e4e,
     RAIN_UPDATE_CALL=0x00758351,
     NATIVE_TARGET=0x007539d0,
     GAME_CLOCK=0x009885d8,
@@ -120,8 +118,56 @@ enum {
 
 typedef float (*NativeRainTarget)(float, float);
 static HINSTANCE module_handle;
+/* Logging is opt-in. The setting is read from [Logging] in the INI beside
+   the ASI before the worker emits its first diagnostic message. */
+static volatile int mw_logging_enabled;
+static volatile int mw_logging_config_loaded;
+static void mw_logging_load(void)
+{
+    HKWide path[1024];
+    static const HKWide ini_name[]=L"MW_WeatherControl.ini";
+    static const HKWide section[]=L"Logging";
+    static const HKWide key[]=L"Enabled";
+    DWORD n,i,value;
+    n=GetModuleFileNameW(module_handle,path,1024);
+    if(!n || n>=1024) { mw_logging_config_loaded=1; return; }
+    while(n && path[n-1]!='\\' && path[n-1]!='/')--n;
+    if(!n || n+sizeof(ini_name)/sizeof(ini_name[0])>1024) {
+        mw_logging_config_loaded=1; return;
+    }
+    for(i=0;i<sizeof(ini_name)/sizeof(ini_name[0]);++i)path[n+i]=ini_name[i];
+    value=GetPrivateProfileIntW(section,key,0,path);
+    mw_logging_enabled=(value==1u);
+    mw_logging_config_loaded=1;
+}
+/* Diagnostic output beside the ASI. Open/close each event to survive crashes. */
+#ifdef _MSC_VER
+static void mw_log(const char *message, DWORD value)
+{
+    wchar_t path[1024];
+    static const wchar_t name[]=L"MW_WeatherControl.log";
+    char line[512];
+    DWORD n,i,written;
+    HANDLE f;
+    if(!mw_logging_config_loaded || !mw_logging_enabled)return;
+    n=GetModuleFileNameW(module_handle,path,1024);
+    if(!n || n>=1024)return;
+    while(n && path[n-1]!=L'\\' && path[n-1]!=L'/')--n;
+    if(!n || n+sizeof(name)/sizeof(name[0])>1024)return;
+    for(i=0;i<sizeof(name)/sizeof(name[0]);++i)path[n+i]=name[i];
+    f=CreateFileW(path,FILE_APPEND_DATA,FILE_SHARE_READ|FILE_SHARE_WRITE,0,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,0);
+    if(f==INVALID_HANDLE_VALUE)return;
+    n=(DWORD)wsprintfA(line,"[%lu ms pid=%lu] %s : 0x%08lX\r\n",GetTickCount(),GetCurrentProcessId(),message,value);
+    WriteFile(f,line,n,&written,0);
+    CloseHandle(f);
+}
+#else
+static void mw_log(const char *message,DWORD value){(void)message;(void)value;}
+#endif
+
 /* Weather police reports stay functional but have no public settings UI.
    These match the radio defaults of Rain Duration 2.0/Weather Control 3.0. */
+static volatile int rain_hook_ready;
 static int settings_loaded, radio_enabled=1, ground_fallback=0, ground_only=0, both_sides=1;
 static int radio_installed;
 static struct WeatherRadioRain rain_radio;
@@ -477,6 +523,7 @@ static void load_settings(void)
     RainU32 seed;
     load_menu_registry();
     weather_hotkey_load(module_handle,L"MW_WeatherControl.ini");
+    mw_log(weather_hotkey.text,(DWORD)weather_hotkey.key);
     seed=(RainU32)GetTickCount() ^ ((RainU32)GetCurrentProcessId()*0x9e3779b9u);
     controller.random_state=seed;
     apply_menu_settings(1);
@@ -499,11 +546,10 @@ static float rain_target(float x, float y)
     float now = *AT(const volatile float *, GAME_CLOCK);
     int scripted = *AT(const volatile float *, SCRIPT_RAIN_OVERRIDE) != 0.0f;
     float desired;
-    if (!settings_loaded)
+    if (!settings_loaded) {
+        mw_log("First rain callback",0);
         load_settings();
-    /* Install the renderer only after the game has entered the running world;
-       failure here leaves all existing weather and grip patches working. */
-    weather_menu_init();
+    }
     if (menu_last_revision != menu_revision)
         apply_menu_settings(0);
     desired = rain_step(&controller, now, native_target, scripted, 0);
@@ -513,14 +559,17 @@ static float rain_target(float x, float y)
         if (command==1) {
             controller.phase=RAIN_MANUAL;
             desired=1.0f;
+            mw_log("Manual rain ON applied",1);
         } else if (command==2) {
             controller.phase=RAIN_MANUAL_OFF;
             controller.suppress_script=1;
             desired=0.0f;
+            mw_log("Manual rain OFF applied",1);
         } else if (command==3) {
             rain_begin_dry(&controller,now);
             controller.suppress_script=0;
             desired=scripted?native_target:0.0f;
+            mw_log("Rain control returned to AUTO",1);
         }
     }
     menu_rain_state=controller.phase==RAIN_MANUAL?2:
@@ -770,7 +819,7 @@ static int same(const U8 *a, const U8 *b, unsigned n)
     return 1;
 }
 
-static int supported_image(void)
+static int validate_rain_hook(void)
 {
     static const U8 callsite[] = {
         0xe8,0x7a,0xb6,0xff,0xff,0xd8,0x15,0x68,0x09,0x89,0x00,0x83,0xc4,0x08,
@@ -781,19 +830,37 @@ static int supported_image(void)
     };
     static const U8 clock_add[] = {0xd8,0x46,0x1c};
     static const U8 clock_store[] = {0xd9,0x1d,0xd8,0x85,0x98,0x00};
-    const U8 *base = AT(const U8 *, GAME_BASE);
-    RainU32 pe;
-    if (GetModuleHandleA(0) != AT(HINSTANCE, GAME_BASE) || base[0]!='M' || base[1]!='Z')
+    if (GetModuleHandleA(0) != AT(HINSTANCE, GAME_BASE)) {
+        mw_log("Rain hook: unexpected module base",0);
         return 0;
-    pe=read32(base+0x3c);
-    return pe>=0x40 && pe<=0x1000 && read32(base+pe)==0x4550u &&
-        base[pe+4]==0x4c && base[pe+5]==1 &&
-        base[pe+24]==0x0b && base[pe+25]==1 &&
-        read32(base+pe+0x34)==GAME_BASE && read32(base+pe+0x50)==GAME_IMAGE_SIZE &&
-        same(AT(const U8 *, RAIN_UPDATE_CALL),callsite,sizeof callsite) &&
-        same(AT(const U8 *, NATIVE_TARGET),native_entry,sizeof native_entry) &&
-        same(AT(const U8 *,0x006f6dd2),clock_add,sizeof clock_add) &&
-        same(AT(const U8 *,0x006f6ddd),clock_store,sizeof clock_store);
+    }
+    if (!same(AT(const U8 *, RAIN_UPDATE_CALL),callsite,sizeof callsite)) {
+        mw_log("Rain hook: callsite mismatch",RAIN_UPDATE_CALL);
+        return 0;
+    }
+    if (!same(AT(const U8 *, NATIVE_TARGET),native_entry,sizeof native_entry)) {
+        mw_log("Rain hook: native target mismatch",NATIVE_TARGET);
+        return 0;
+    }
+    {
+        /* These instructions only update the global simulation clock. Some
+           compatibility/time fixes replace them with NOPs (90 90 ...).
+           That must not disable the independent rain-target callback: the
+           verified call-site and native target above are what we actually
+           patch. Keep the clock check for diagnostics, but make it non-fatal
+           so the manual rain controls remain usable with those fixes loaded. */
+        const U8 *expected[2]={clock_add,clock_store};
+        const Addr addresses[2]={0x006f6dd2,0x006f6ddd};
+        const unsigned sizes[2]={sizeof clock_add,sizeof clock_store};
+        unsigned k;
+        for(k=0;k<2;++k) {
+            if(!same(AT(const U8 *,addresses[k]),expected[k],sizes[k])) {
+                mw_log("Rain hook: clock updater differs; continuing with verified callback",addresses[k]);
+                break;
+            }
+        }
+    }
+    return 1;
 }
 
 static int supported_radio(void)
@@ -1019,17 +1086,24 @@ static int install_speech_filter(void)
 
 #include "weather_menu.h"
 
-BOOL STDCALL DllMain(HINSTANCE module, DWORD reason, void *reserved)
+#ifndef _MSC_VER
+extern HANDLE STDCALL CreateThread(void *, unsigned long, DWORD (STDCALL *)(void *), void *, DWORD, DWORD *);
+extern void STDCALL Sleep(DWORD);
+#endif
+
+static DWORD STDCALL mw_init_worker(void *unused)
 {
-    HINSTANCE pinned = module;
-    (void)reserved;
-    if (reason != 1u)
-        return 1;
-    DisableThreadLibraryCalls(module);
-    if (!supported_image() || !GetModuleHandleExA(5u,AT(const char *,module),&pinned))
-        return 1;
-    module_handle=module;
-    if (replace_call(RAIN_UPDATE_CALL, NATIVE_TARGET, (Addr)rain_target)) {
+    (void)unused;
+    mw_logging_load();
+    mw_log("--- ASI process attach ---",0);
+    mw_log("Initialization worker started",0);
+    /* Arm the D3D9 CreateDevice hook before any slower game-specific setup. */
+    mw_log("Preparing early D3D9 device hook",0);
+    (void)weather_menu_init();
+    load_settings();
+    if (validate_rain_hook() && replace_call(RAIN_UPDATE_CALL, NATIVE_TARGET, (Addr)rain_target)) {
+        rain_hook_ready=1;
+        mw_log("Rain callback installed",1);
         radio_installed = supported_radio() ?
             replace_call(RADIO_TICK_CALL, NATIVE_RADIO_TICK, (Addr)radio_tick) : 0;
         if (radio_installed)
@@ -1041,6 +1115,23 @@ BOOL STDCALL DllMain(HINSTANCE module, DWORD reason, void *reserved)
             if (longitudinal_installed && rear_lateral_installed)
                 (void)install_ai_wet_pace();
         }
-    }
+    } else mw_log("Rain callback installation failed",0);
+    mw_log("Starting D3D9 device hook initialization",0);
+    while(!weather_menu_init()) Sleep(250);
+    mw_log("D3D9 device hook armed; waiting for game device",1);
+    return 0;
+}
+
+BOOL STDCALL DllMain(HINSTANCE module, DWORD reason, void *reserved)
+{
+    HINSTANCE pinned = module;
+    HANDLE worker;
+    (void)reserved;
+    if (reason != 1u) return 1;
+    DisableThreadLibraryCalls(module);
+    module_handle=module;
+    if (!GetModuleHandleExA(5u,AT(const char *,module),&pinned)) return 1;
+    worker=CreateThread(0,0,mw_init_worker,0,0,0);
+    if(worker) CloseHandle(worker);
     return 1;
 }

@@ -39,6 +39,11 @@ typedef WMHR (STDCALL *WMGetViewport)(void *,WMD3DViewport *);
 typedef WMHR (STDCALL *WMRelease)(void *);
 typedef void *(STDCALL *WMDirect3DCreate9)(WMUINT);
 typedef WMHR (STDCALL *WMCreateDevice)(void *,WMUINT,WMUINT,HWND,WMULONG,WMD3DPresent *,void **);
+/* Hook the game's own D3D9 device creation. A second hidden-window device can
+   fail with D3DERR_DEVICELOST while MW already owns the adapter. */
+static WMCreateDevice wm_original_create_device;
+static void *wm_d3d9_api; /* Keep our D3D9 interface reference alive. */
+static int wm_create_device_hook_installed;
 
 /* First-use Windows GDI rasterization uses installed Segoe UI.
    A Times-compatible raster fallback is embedded for GDI failures.
@@ -633,7 +638,7 @@ static void wm_render(void *device)
         if(wm_button(12,73,80,26,"OFF",rain_state==3)){wm_row=10;menu_command=2;}
         if(wm_button(98,73,80,26,"ON",rain_state==2)){wm_row=9;menu_command=1;}
         if(wm_button(184,73,80,26,"AUTO",rain_state<2)){wm_row=11;menu_command=3;}
-        status=(rain_state==2||rain_state==1)?wm_translate("Rain enabled successfully","Дождь успешно включен"):
+        status=!rain_hook_ready?wm_translate("Rain hook unavailable","Хук дождя недоступен"):(rain_state==2||rain_state==1)?wm_translate("Rain enabled successfully","Дождь успешно включен"):
             wm_translate("Rain disabled","Дождь отключен");
         wm_text(12,103,status,0,0xffffb96eu);
         for(i=0;i<WM_SETTING_COUNT;++i)wm_setting_row(i,wm_row_y(i));
@@ -655,12 +660,15 @@ static void wm_render(void *device)
 static WMHR STDCALL wm_endscene(void *device)
 {
     int focus;
+    static int first=1, previous_focus=-1;
+    if(first){first=0;mw_log("First EndScene callback",0);}
     if(!wm_original_endscene)return 0;
     focus=wm_focus();
+    if(focus!=previous_focus){previous_focus=focus;mw_log("EndScene focus",(DWORD)focus);}
     if(weather_hotkey_pressed(focus)){
         wm_game_window=GetForegroundWindow();
         wm_visible=!wm_visible;
-        if(!wm_visible && wm_edit_index>=0)wm_edit_commit();
+        mw_log("Hotkey accepted; menu visibility",(DWORD)wm_visible);
         wm_prev_keys[0x1b]=0;wm_prev_keys[0x01]=0;
     }
     wm_sync_system_cursor(wm_visible&&focus);
@@ -670,54 +678,90 @@ static WMHR STDCALL wm_endscene(void *device)
     return wm_original_endscene(device);
 }
 
+static int wm_install_endscene_hook(void *device)
+{
+    DWORD old,unused;
+    void **table;
+    if(!device)return 0;
+    table=wm_vtable(device);
+    if(!table || !table[42])return 0;
+    if(table[42]==(void *)wm_endscene)return 1;
+    if(!VirtualProtect(&table[42],sizeof(void *),0x40u,&old)){
+        mw_log("EndScene hook protection change failed",GetLastError());
+        return 0;
+    }
+    wm_original_endscene=(WMEndScene)table[42];
+    wm_d3d_vtable=table;
+    table[42]=(void *)wm_endscene;
+    FlushInstructionCache(GetCurrentProcess(),&table[42],sizeof(void *));
+    VirtualProtect(&table[42],sizeof(void *),old,&unused);
+    mw_log("EndScene hook installed on game device",1);
+    return 1;
+}
+
+static WMHR STDCALL wm_create_device_hook(void *api,WMUINT adapter,WMUINT type,
+    HWND focus_window,WMULONG behavior,WMD3DPresent *parameters,void **out_device)
+{
+    WMHR hr;
+    if(!wm_original_create_device)return (WMHR)0x8876086cu; /* D3DERR_INVALIDCALL */
+    hr=wm_original_create_device(api,adapter,type,focus_window,behavior,parameters,out_device);
+    if(hr>=0 && out_device && *out_device){
+        mw_log("Game D3D9 CreateDevice succeeded",(DWORD)hr);
+        if(!wm_original_endscene && !wm_install_endscene_hook(*out_device))
+            mw_log("Game device EndScene hook installation failed",0);
+    }else if(hr<0){
+        mw_log("Game D3D9 CreateDevice result",(DWORD)hr);
+    }
+    return hr;
+}
+
 static int weather_menu_init(void)
 {
     HINSTANCE d3d;
     WMDirect3DCreate9 make_d3d;
-    WMCreateDevice make_device;
-    WMD3DPresent pp={0};
-    void *api=0, *dummy=0;
-    HWND dummy_window;
+    void *api=0;
     DWORD old,unused;
+    static int d3d_wait_logged;
     void **table;
-    if(wm_original_endscene) return 1;
-    if(wm_init_attempted>=12) return 0;
-    if(!wm_focus()) return 0;
-    if(wm_init_attempted && (RainU32)(GetTickCount()-wm_last_init_ms)<1000u) return 0;
-    wm_last_init_ms=GetTickCount();
-    ++wm_init_attempted;
-    wm_game_window=GetForegroundWindow();
+    if(wm_original_endscene || wm_create_device_hook_installed)return 1;
+
+    /* Arm this before MW creates its primary D3D9 device. Loading d3d9.dll here
+       also covers games that load it dynamically after ASI initialization. */
     d3d=GetModuleHandleA("d3d9.dll");
-    if(!d3d) return 0;
+    if(!d3d)d3d=LoadLibraryA("d3d9.dll");
+    if(!d3d){
+        if(!d3d_wait_logged){d3d_wait_logged=1;mw_log("Waiting for d3d9.dll",0);}
+        return 0;
+    }
+    d3d_wait_logged=0;
+    if(wm_init_attempted && (RainU32)(GetTickCount()-wm_last_init_ms)<1000u)return 0;
+    wm_last_init_ms=GetTickCount();
+    wm_init_attempted=1;
+    mw_log("Arming game D3D9 device hook",0);
     make_d3d=(WMDirect3DCreate9)GetProcAddress(d3d,"Direct3DCreate9");
-    if(!make_d3d) return 0;
+    if(!make_d3d){mw_log("Direct3DCreate9 export missing",0);return 0;}
     api=make_d3d(32);
-    if(!api) return 0;
-    dummy_window=CreateWindowExA(0,"STATIC","MW Weather Dummy",0x80000000u,
-        0,0,1,1,0,0,0,0);
-    if(!dummy_window) {WM_METHOD(api,2,WMRelease)(api);return 0;}
-    pp.back_width=1;
-    pp.back_height=1;
-    pp.back_count=1;
-    pp.swap_effect=1;
-    pp.window=dummy_window;
-    pp.windowed=1;
-    make_device=WM_METHOD(api,16,WMCreateDevice);
-    if(make_device(api,0,1,dummy_window,0x20u,&pp,&dummy)<0 || !dummy) {
-        DestroyWindow(dummy_window);
+    if(!api){mw_log("Direct3DCreate9 failed",0);return 0;}
+    table=wm_vtable(api);
+    if(!table || !table[16]){
+        mw_log("IDirect3D9 CreateDevice method missing",0);
         WM_METHOD(api,2,WMRelease)(api);
         return 0;
     }
-    table=wm_vtable(dummy);
-    if(table && table[42] && VirtualProtect(&table[42],sizeof(void *),0x40u,&old)) {
-        wm_original_endscene=(WMEndScene)table[42];
-        wm_d3d_vtable=table;
-        table[42]=(void *)wm_endscene;
-        VirtualProtect(&table[42],sizeof(void *),old,&unused);
+    if(table[16]!=(void *)wm_create_device_hook){
+        if(!VirtualProtect(&table[16],sizeof(void *),0x40u,&old)){
+            mw_log("CreateDevice hook protection change failed",GetLastError());
+            WM_METHOD(api,2,WMRelease)(api);
+            return 0;
+        }
+        wm_original_create_device=(WMCreateDevice)table[16];
+        table[16]=(void *)wm_create_device_hook;
+        FlushInstructionCache(GetCurrentProcess(),&table[16],sizeof(void *));
+        VirtualProtect(&table[16],sizeof(void *),old,&unused);
     }
-    WM_METHOD(dummy,2,WMRelease)(dummy);
-    DestroyWindow(dummy_window);
-    WM_METHOD(api,2,WMRelease)(api);
-    return wm_original_endscene!=0;
+    wm_d3d9_api=api; /* Keep the interface reference alive for the process. */
+    wm_create_device_hook_installed=1;
+    mw_log("D3D9 CreateDevice hook installed; waiting for MW device",1);
+    return 1;
 }
 #endif
